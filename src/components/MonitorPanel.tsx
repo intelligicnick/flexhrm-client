@@ -45,7 +45,8 @@ import {
 } from "../lib/monitor-api";
 import { formatActivityRange, formatClock, formatDurationLabel, formatTimeRange } from "../lib/monitor-time";
 import type { MonitorPeriod } from "../lib/monitor-period";
-import { periodRangeLabel, PERIOD_LABELS } from "../lib/monitor-period";
+import { periodRangeLabel, PERIOD_LABELS, snapDateForPeriod } from "../lib/monitor-period";
+import { formatAppDate } from "../lib/date-helpers";
 
 interface MonitorPanelProps {
   readOnly?: boolean;
@@ -186,7 +187,8 @@ export default function MonitorPanel({ readOnly = false, agentTasksCanDelete = f
     startDate: string;
     endDate: string;
     period: MonitorPeriod;
-    leaderboard: Array<{ employeeId: string; employeeName: string; score: number; activePercent: number; idlePercent: number; keyCount: number; rank: number }>;
+    leaderboard: Array<{ employeeId: string; employeeName: string; score: number; activePercent: number; idlePercent: number; keyCount: number; tasksDone: number; rank: number }>;
+    dayWise: Array<{ date: string; employeeId: string; employeeName: string; score: number; activePercent: number; tasksDone: number; tasksAssigned: number }>;
   } | null>(null);
   const [alerts, setAlerts] = useState<Array<{ id: string; employeeName: string; severity: string; event: string; details: string; timestamp: string; status: string }>>([]);
   const [screenshotViewerIndex, setScreenshotViewerIndex] = useState<number | null>(null);
@@ -483,7 +485,10 @@ export default function MonitorPanel({ readOnly = false, agentTasksCanDelete = f
                 selectedEmployee={selectedEmployee}
                 onEmployeeChange={setSelectedEmployee}
                 period={period}
-                onPeriodChange={setPeriod}
+                onPeriodChange={(p) => {
+                  setPeriod(p);
+                  setDate((d) => snapDateForPeriod(d, p));
+                }}
                 date={date}
                 onDateChange={setDate}
                 showEmployee
@@ -935,30 +940,79 @@ export default function MonitorPanel({ readOnly = false, agentTasksCanDelete = f
               <div className="space-y-4">
                 <StatCard label={`Avg Productivity (${PERIOD_LABELS[productivity.period]})`} value={`${productivity.avgProductivity}%`} accent="text-[#ff791a]" />
                 <div className="border border-slate-200 rounded-xl overflow-hidden">
-                  <div className="px-4 py-3 border-b border-slate-100"><h4 className="text-sm font-bold text-slate-800">Leaderboard — {rangeLabel}</h4></div>
+                  <div className="px-4 py-3 border-b border-slate-100 bg-slate-50">
+                    <h4 className="text-sm font-bold text-slate-800">
+                      {productivity.period === "daily" ? "Everyone — " : "Monthly performance — "}
+                      {rangeLabel}
+                    </h4>
+                    <p className="text-[10px] text-slate-500 mt-0.5">
+                      Score blends desktop activity (65%) and daily tasks completed (35%). More tasks done raises performance.
+                    </p>
+                  </div>
                   <table className="w-full text-xs">
-                    <thead className="bg-slate-50 text-slate-500">
+                    <thead className="bg-white text-slate-500 border-b border-slate-100">
                       <tr>
                         <th className="text-left px-4 py-2">Rank</th>
                         <th className="text-left px-4 py-2">Employee</th>
                         <th className="text-left px-4 py-2">Score</th>
+                        <th className="text-left px-4 py-2">Tasks done</th>
                         <th className="text-left px-4 py-2">Active %</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {productivity.leaderboard.map((row) => (
+                      {productivity.leaderboard.length === 0 ? (
+                        <tr><td colSpan={5} className="px-4 py-6 text-center text-slate-400">No productivity data for {rangeLabel}</td></tr>
+                      ) : productivity.leaderboard.map((row) => (
                         <tr key={row.employeeId} className="border-t border-slate-100 hover:bg-slate-50/50">
                           <td className="px-4 py-2 font-bold text-slate-400">#{row.rank}</td>
                           <td className="px-4 py-2">
                             <button type="button" onClick={() => openEmployeeDetail(row.employeeId)} className="font-semibold text-slate-800 hover:text-[#ff791a]">{row.employeeName}</button>
                           </td>
                           <td className="px-4 py-2 text-[#ff791a] font-bold">{row.score}%</td>
+                          <td className="px-4 py-2 font-semibold text-slate-700">{row.tasksDone ?? 0}</td>
                           <td className="px-4 py-2">{row.activePercent}%</td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
+                {productivity.period !== "daily" && (productivity.dayWise?.length ?? 0) > 0 && (
+                  <div className="border border-slate-200 rounded-xl overflow-hidden">
+                    <div className="px-4 py-3 border-b border-slate-100 bg-slate-50">
+                      <h4 className="text-sm font-bold text-slate-800">Day-wise productivity — {rangeLabel}</h4>
+                      <p className="text-[10px] text-slate-500 mt-0.5">Each row is one employee on one workday in this period.</p>
+                    </div>
+                    <div className="max-h-[420px] overflow-y-auto">
+                      <table className="w-full text-xs">
+                        <thead className="bg-white text-slate-500 border-b border-slate-100 sticky top-0">
+                          <tr>
+                            <th className="text-left px-4 py-2">Date</th>
+                            <th className="text-left px-4 py-2">Employee</th>
+                            <th className="text-left px-4 py-2">Score</th>
+                            <th className="text-left px-4 py-2">Tasks</th>
+                            <th className="text-left px-4 py-2">Active %</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {productivity.dayWise.map((row) => (
+                            <tr key={`${row.date}-${row.employeeId}`} className="border-t border-slate-100 hover:bg-slate-50/50">
+                              <td className="px-4 py-2 whitespace-nowrap text-slate-600">{formatAppDate(row.date)}</td>
+                              <td className="px-4 py-2">
+                                <button type="button" onClick={() => openEmployeeDetail(row.employeeId)} className="font-semibold text-slate-800 hover:text-[#ff791a]">{row.employeeName}</button>
+                              </td>
+                              <td className="px-4 py-2 text-[#ff791a] font-bold">{row.score}%</td>
+                              <td className="px-4 py-2 font-semibold text-slate-700">
+                                {row.tasksDone}
+                                {row.tasksAssigned > 0 ? ` / ${row.tasksAssigned}` : ""}
+                              </td>
+                              <td className="px-4 py-2">{row.activePercent}%</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 

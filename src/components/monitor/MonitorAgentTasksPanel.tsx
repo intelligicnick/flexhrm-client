@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   Archive,
   ChevronDown,
+  Filter,
   Pencil,
   Plus,
   RefreshCw,
@@ -16,6 +17,8 @@ import {
   MonitorRecurringAgentTask,
   MonitoredEmployee,
 } from "../../lib/monitor-api";
+import { formatDayColumnLabel, localMonthRange } from "../../lib/agent-task-day-buckets";
+import AgentTaskKanban from "./AgentTaskKanban";
 
 interface MonitorAgentTasksPanelProps {
   readOnly?: boolean;
@@ -29,7 +32,38 @@ const STATUS_FILTERS: TaskListFilter[] = ["all", "pending", "done", "cancelled",
 type DeadlineFilter = "any" | "overdue" | "today" | "week" | "no_due" | "custom";
 type SourceFilter = "all" | "recurring" | "manual";
 type SortFilter = "created" | "due_asc" | "due_desc";
-type ListViewFilter = "all" | "recurring" | "tasks";
+type ListViewFilter = "tasks" | "submitted" | "schedules";
+type DisplayMode = "board" | "table";
+
+function isAgentSubmittedTask(task: MonitorAgentTask): boolean {
+  return task.createdBy === "employee-self";
+}
+
+function taskTypeBadge(task: MonitorAgentTask): { label: string; className: string } | null {
+  if (isAgentSubmittedTask(task)) {
+    return { label: "Submitted", className: "bg-violet-100 text-violet-700" };
+  }
+  if (task.recurringTemplateId?.trim()) {
+    return { label: "Recurring", className: "bg-sky-100 text-sky-700" };
+  }
+  return null;
+}
+
+function emptyListMessage(
+  view: ListViewFilter,
+  employeeId: string,
+  deadline: DeadlineFilter,
+): string {
+  if (view === "schedules") return "No active monthly schedules.";
+  if (view === "submitted") {
+    if (employeeId) return "No agent submissions for this employee.";
+    if (deadline === "today") return "No agent submissions due today.";
+    return "No agent submissions match these filters.";
+  }
+  if (employeeId) return "No tasks for this employee.";
+  if (deadline === "overdue") return "No overdue pending tasks.";
+  return "No tasks match these filters.";
+}
 
 function localTodayIso(): string {
   const d = new Date();
@@ -123,7 +157,6 @@ export default function MonitorAgentTasksPanel({
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
   const [sortBy, setSortBy] = useState<SortFilter>("created");
-  const [listViewFilter, setListViewFilter] = useState<ListViewFilter>("all");
   const [viewingTask, setViewingTask] = useState<MonitorAgentTask | null>(null);
   const [viewingRecurring, setViewingRecurring] = useState<MonitorRecurringAgentTask | null>(null);
   const [recurringInstances, setRecurringInstances] = useState<MonitorAgentTask[]>([]);
@@ -146,6 +179,16 @@ export default function MonitorAgentTasksPanel({
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState("");
   const [editDescription, setEditDescription] = useState("");
+  const [displayMode, setDisplayMode] = useState<DisplayMode>("board");
+  const [boardEmployeeSearch, setBoardEmployeeSearch] = useState("");
+  const [listViewFilter, setListViewFilter] = useState<ListViewFilter>("tasks");
+  const [moreFiltersOpen, setMoreFiltersOpen] = useState(false);
+  const [viewingDay, setViewingDay] = useState<{
+    employeeId: string;
+    employeeName: string;
+    dayIso: string;
+    tasks: MonitorAgentTask[];
+  } | null>(null);
   const [editDueDate, setEditDueDate] = useState("");
   const [editingTaskGroupMode, setEditingTaskGroupMode] = useState(false);
   const [editingGroupTaskIds, setEditingGroupTaskIds] = useState<string[]>([]);
@@ -163,28 +206,47 @@ export default function MonitorAgentTasksPanel({
   }, [searchQuery]);
 
   const loadTasks = useCallback(async () => {
+    if (displayMode === "table" && listViewFilter === "schedules") {
+      setTasks([]);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError("");
     try {
-      setTasks(
-        await monitorApi.getAgentTasks({
-          status:
-            statusFilter === "all" || statusFilter === "archived"
-              ? undefined
-              : statusFilter,
-          archived: statusFilter === "archived" ? "only" : "exclude",
-          employeeId: employeeFilter || undefined,
-          deadline:
-            deadlineFilter === "any" || deadlineFilter === "custom"
-              ? undefined
-              : deadlineFilter,
-          dueFrom: deadlineFilter === "custom" ? dueFrom || undefined : undefined,
-          dueTo: deadlineFilter === "custom" ? dueTo || undefined : undefined,
-          search: debouncedSearch.trim() || undefined,
-          source: sourceFilter === "all" ? undefined : sourceFilter,
-          sort: sortBy,
-        }),
-      );
+      if (displayMode === "board") {
+        const month = localMonthRange();
+        setTasks(
+          await monitorApi.getAgentTasks({
+            archived: "exclude",
+            dueFrom: month.from,
+            dueTo: month.to,
+            sort: "due_asc",
+          }),
+        );
+      } else {
+        setTasks(
+          await monitorApi.getAgentTasks({
+            status:
+              statusFilter === "all" || statusFilter === "archived"
+                ? undefined
+                : statusFilter,
+            archived: statusFilter === "archived" ? "only" : "exclude",
+            employeeId: employeeFilter || undefined,
+            deadline:
+              deadlineFilter === "any" || deadlineFilter === "custom"
+                ? undefined
+                : deadlineFilter,
+            dueFrom: deadlineFilter === "custom" ? dueFrom || undefined : undefined,
+            dueTo: deadlineFilter === "custom" ? dueTo || undefined : undefined,
+            search: debouncedSearch.trim() || undefined,
+            source:
+              listViewFilter === "tasks" && sourceFilter !== "all" ? sourceFilter : undefined,
+            agentSubmitted: listViewFilter === "submitted",
+            sort: sortBy,
+          }),
+        );
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load tasks");
       setTasks([]);
@@ -192,6 +254,7 @@ export default function MonitorAgentTasksPanel({
       setLoading(false);
     }
   }, [
+    displayMode,
     statusFilter,
     employeeFilter,
     deadlineFilter,
@@ -200,19 +263,42 @@ export default function MonitorAgentTasksPanel({
     debouncedSearch,
     sourceFilter,
     sortBy,
+    listViewFilter,
   ]);
 
-  const hasActiveFilters =
-    employeeFilter !== "" ||
-    deadlineFilter !== "any" ||
-    debouncedSearch.trim() !== "" ||
-    sourceFilter !== "all" ||
-    sortBy !== "created" ||
-    statusFilter !== "pending" ||
-    listViewFilter !== "all";
+  const kanbanEmployees = useMemo(() => {
+    const q = boardEmployeeSearch.trim().toLowerCase();
+    return monitoredEmployees
+      .filter((e) => {
+        if (!q) return true;
+        return (
+          e.name.toLowerCase().includes(q) ||
+          e.employeeCode.toLowerCase().includes(q) ||
+          e.id.toLowerCase().includes(q)
+        );
+      })
+      .map((e) => ({
+        id: e.id,
+        employeeCode: e.employeeCode,
+        name: e.name,
+        isOnline: e.isOnline,
+      }));
+  }, [monitoredEmployees, boardEmployeeSearch]);
 
-  const showRecurringInList = listViewFilter === "all" || listViewFilter === "recurring";
-  const showTasksInList = listViewFilter === "all" || listViewFilter === "tasks";
+  const hasActiveFilters =
+    displayMode === "board"
+      ? boardEmployeeSearch.trim() !== ""
+      : employeeFilter !== "" ||
+        deadlineFilter !== "any" ||
+        debouncedSearch.trim() !== "" ||
+        sourceFilter !== "all" ||
+        sortBy !== "created" ||
+        statusFilter !== "all" ||
+        listViewFilter !== "tasks";
+
+  const showRecurringInList = displayMode === "table" && listViewFilter === "schedules";
+  const showTasksInList =
+    displayMode === "table" && (listViewFilter === "tasks" || listViewFilter === "submitted");
 
   const filteredRecurringSchedules = useMemo(() => {
     const q = debouncedSearch.trim().toLowerCase();
@@ -227,8 +313,10 @@ export default function MonitorAgentTasksPanel({
   }, [recurringTemplates, employeeFilter, debouncedSearch]);
 
   function resetFilters() {
-    setListViewFilter("all");
-    setStatusFilter("pending");
+    setDisplayMode("board");
+    setBoardEmployeeSearch("");
+    setListViewFilter("tasks");
+    setStatusFilter("all");
     setEmployeeFilter("");
     setDeadlineFilter("any");
     setDueFrom("");
@@ -236,30 +324,25 @@ export default function MonitorAgentTasksPanel({
     setSearchQuery("");
     setSourceFilter("all");
     setSortBy("created");
+    setMoreFiltersOpen(false);
   }
 
-  const loadRecurring = useCallback(async () => {
-    try {
-      setRecurringTemplates(await monitorApi.getRecurringAgentTasks());
-    } catch {
-      setRecurringTemplates([]);
+  function selectViewTab(tab: ListViewFilter) {
+    setListViewFilter(tab);
+    if (tab === "submitted" && (statusFilter === "pending" || statusFilter === "cancelled")) {
+      setStatusFilter("all");
     }
-  }, []);
-
-  useEffect(() => {
-    void loadTasks();
-    void loadRecurring();
-    const timer = setInterval(() => void loadTasks(), 60_000);
-    return () => clearInterval(timer);
-  }, [loadTasks, loadRecurring]);
+    if (tab === "tasks") {
+      setDeadlineFilter("any");
+    }
+  }
 
   const loadMonitoredEmployees = useCallback(async () => {
     setEmployeesLoading(true);
     try {
       const rows = await monitorApi.getEmployees();
-      const withAgent = rows.filter((e: MonitoredEmployee) => e.deviceCount > 0);
       setMonitoredEmployees(
-        (withAgent.length ? withAgent : rows).map((e) => ({
+        rows.map((e) => ({
           id: e.id,
           employeeCode: e.employeeCode,
           name: e.name || e.employeeCode || e.id,
@@ -273,9 +356,25 @@ export default function MonitorAgentTasksPanel({
     }
   }, []);
 
+  const loadRecurring = useCallback(async () => {
+    try {
+      setRecurringTemplates(await monitorApi.getRecurringAgentTasks());
+    } catch {
+      setRecurringTemplates([]);
+    }
+  }, []);
+
   useEffect(() => {
     void loadMonitoredEmployees();
   }, [loadMonitoredEmployees]);
+
+  useEffect(() => {
+    void loadTasks();
+  }, [loadTasks]);
+
+  useEffect(() => {
+    void loadRecurring();
+  }, [loadRecurring]);
 
   const employeeNameById = useMemo(() => {
     const map = new Map<string, string>();
@@ -370,6 +469,16 @@ export default function MonitorAgentTasksPanel({
     setDueDay("28");
     setSelectedIds(new Set());
     setAssigneeSearch("");
+    setAssigneeDropdownOpen(false);
+  }
+
+  function openBoardTaskForm(employeeId: string, dayIso: string) {
+    setSelectedIds(new Set([employeeId]));
+    setDueDate(dayIso);
+    setTitle("");
+    setDescription("");
+    setIsRecurring(false);
+    setShowForm(true);
     setAssigneeDropdownOpen(false);
   }
 
@@ -544,6 +653,28 @@ export default function MonitorAgentTasksPanel({
     }
   }
 
+  async function reopenDayTasks(dayTasks: MonitorAgentTask[]) {
+    const targets = dayTasks.filter(
+      (t) => !t.archived && (t.status === "done" || t.status === "cancelled"),
+    );
+    if (!targets.length) return;
+    const label =
+      targets.length === 1
+        ? targets[0].status === "done"
+          ? `Reopen "${targets[0].title}" for the employee?`
+          : `Reopen cancelled task "${targets[0].title}"?`
+        : `Reopen ${targets.length} tasks for this day?`;
+    if (!confirm(label)) return;
+    try {
+      for (const t of targets) {
+        await monitorApi.patchAgentTask(t.id, { status: "pending" });
+      }
+      await loadTasks();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to reopen tasks");
+    }
+  }
+
   async function archiveTask(task: MonitorAgentTask) {
     if (!confirm(`Archive "${task.title}"? It will be hidden from the main list.`)) return;
     try {
@@ -668,13 +799,89 @@ export default function MonitorAgentTasksPanel({
         <div className="text-xs text-red-700 bg-red-50 border border-red-100 rounded-lg px-3 py-2">{error}</div>
       )}
 
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-2">
+          {(
+            [
+              { id: "board" as const, label: "Board" },
+              { id: "table" as const, label: "Table" },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              className={`px-3 py-1.5 text-xs font-bold rounded-lg border ${
+                displayMode === tab.id
+                  ? "bg-slate-900 text-white border-slate-900"
+                  : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+              }`}
+              onClick={() => setDisplayMode(tab.id)}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+        {displayMode === "board" && (
+          <div className="flex flex-wrap items-center gap-2 ml-auto justify-end">
+            <input
+              type="search"
+              className="w-44 sm:w-52 border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs bg-white disabled:opacity-50"
+              placeholder="Employee name or code…"
+              aria-label="Search employees"
+              value={boardEmployeeSearch}
+              onChange={(e) => setBoardEmployeeSearch(e.target.value)}
+              disabled={employeesLoading}
+            />
+            <span className="text-[11px] text-slate-500 whitespace-nowrap tabular-nums">
+              {employeesLoading
+                ? "Loading…"
+                : `${kanbanEmployees.length} of ${monitoredEmployees.length}`}
+            </span>
+            {boardEmployeeSearch.trim() !== "" && (
+              <button
+                type="button"
+                className="text-[11px] font-semibold text-[#ff791a] hover:underline whitespace-nowrap"
+                onClick={() => setBoardEmployeeSearch("")}
+              >
+                Clear
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {displayMode === "board" && !employeesLoading && monitoredEmployees.length === 0 && (
+        <p className="text-sm text-slate-400 py-8 text-center">No monitored employees.</p>
+      )}
+
+      {displayMode === "board" && (employeesLoading || monitoredEmployees.length > 0) && (
+        <AgentTaskKanban
+          employees={kanbanEmployees}
+          allTasks={tasks}
+          loading={loading || employeesLoading}
+          readOnly={readOnly}
+          onRequestAddTask={readOnly ? undefined : openBoardTaskForm}
+          onReopenDayTasks={readOnly ? undefined : (dayTasks) => void reopenDayTasks(dayTasks)}
+          onOpenDay={(employeeId, dayIso, dayTasks) => {
+            const emp = monitoredEmployees.find((e) => e.id === employeeId);
+            setViewingDay({
+              employeeId,
+              employeeName: emp?.name || employeeId,
+              dayIso,
+              tasks: dayTasks,
+            });
+          }}
+        />
+      )}
+
+      {displayMode === "table" && (
       <div className="bg-white rounded-xl border border-slate-200 p-3 space-y-3">
         <div className="flex flex-wrap gap-2">
           {(
             [
-              { id: "all" as const, label: "All" },
-              { id: "recurring" as const, label: "Recurring schedules" },
-              { id: "tasks" as const, label: "Assigned tasks" },
+              { id: "tasks" as const, label: "Tasks" },
+              { id: "submitted" as const, label: "Agent submitted" },
+              { id: "schedules" as const, label: "Monthly schedules" },
             ] as const
           ).map((tab) => (
             <button
@@ -685,25 +892,30 @@ export default function MonitorAgentTasksPanel({
                   ? "bg-[#ff791a] text-white border-[#ff791a]"
                   : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
               }`}
-              onClick={() => setListViewFilter(tab.id)}
+              onClick={() => selectViewTab(tab.id)}
             >
               {tab.label}
             </button>
           ))}
+          {listViewFilter === "submitted" && (
+            <button
+              type="button"
+              className={`px-3 py-1.5 text-xs font-bold rounded-lg border ${
+                deadlineFilter === "today"
+                  ? "bg-violet-600 text-white border-violet-600"
+                  : "bg-white text-violet-700 border-violet-200 hover:bg-violet-50"
+              }`}
+              onClick={() =>
+                setDeadlineFilter((d) => (d === "today" ? "any" : "today"))
+              }
+            >
+              Today
+            </button>
+          )}
         </div>
         <div className="flex flex-wrap items-end gap-2">
-          <label className="flex flex-col gap-1 min-w-[140px] flex-1">
-            <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wide">Search</span>
-            <input
-              type="search"
-              className="border border-slate-200 rounded-lg px-3 py-2 text-sm w-full min-w-[160px]"
-              placeholder="Title, details, comment…"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-            />
-          </label>
-          <label className="flex flex-col gap-1 min-w-[140px] flex-1">
-            <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wide">Employee</span>
+          <label className="flex flex-col gap-1 min-w-[200px] flex-[2]">
+            <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wide">Person</span>
             <select
               className="border border-slate-200 rounded-lg px-3 py-2 text-sm w-full"
               value={employeeFilter}
@@ -718,77 +930,94 @@ export default function MonitorAgentTasksPanel({
               ))}
             </select>
           </label>
-          <label
-            className={`flex flex-col gap-1 min-w-[120px] ${!showTasksInList ? "opacity-50 pointer-events-none" : ""}`}
-          >
-            <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wide">Status</span>
-            <select
+          <label className="flex flex-col gap-1 min-w-[160px] flex-[2]">
+            <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wide">Search</span>
+            <input
+              type="search"
               className="border border-slate-200 rounded-lg px-3 py-2 text-sm w-full"
-              value={statusFilter}
-              disabled={!showTasksInList}
-              onChange={(e) => setStatusFilter(e.target.value as TaskListFilter)}
-            >
-              {STATUS_FILTERS.map((s) => (
-                <option key={s} value={s}>
-                  {s === "all"
-                    ? "All statuses"
-                    : s === "archived"
-                      ? "Archived"
-                      : s}
-                </option>
-              ))}
-            </select>
+              placeholder="Title, details, comment…"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+            />
           </label>
-          <label
-            className={`flex flex-col gap-1 min-w-[130px] ${!showTasksInList ? "opacity-50 pointer-events-none" : ""}`}
-          >
-            <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wide">Deadline</span>
-            <select
-              className="border border-slate-200 rounded-lg px-3 py-2 text-sm w-full"
-              value={deadlineFilter}
-              disabled={!showTasksInList}
-              onChange={(e) => setDeadlineFilter(e.target.value as DeadlineFilter)}
+          {showTasksInList && (
+            <button
+              type="button"
+              className={`flex items-center gap-1.5 px-3 py-2 text-xs font-bold border rounded-lg self-end ${
+                moreFiltersOpen
+                  ? "border-[#ff791a] text-[#ff791a] bg-orange-50"
+                  : "border-slate-200 text-slate-600 hover:bg-slate-50"
+              }`}
+              onClick={() => setMoreFiltersOpen((o) => !o)}
             >
-              <option value="any">Any due date</option>
-              <option value="overdue">Overdue</option>
-              <option value="today">Due today</option>
-              <option value="week">Due this week</option>
-              <option value="no_due">No due date</option>
-              <option value="custom">Custom range</option>
-            </select>
-          </label>
-          <label
-            className={`flex flex-col gap-1 min-w-[120px] ${!showTasksInList ? "opacity-50 pointer-events-none" : ""}`}
-          >
-            <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wide">Source</span>
-            <select
-              className="border border-slate-200 rounded-lg px-3 py-2 text-sm w-full"
-              value={sourceFilter}
-              disabled={!showTasksInList}
-              onChange={(e) => setSourceFilter(e.target.value as SourceFilter)}
-            >
-              <option value="all">All tasks</option>
-              <option value="manual">One-off assigned</option>
-              <option value="recurring">From recurring</option>
-            </select>
-          </label>
-          <label
-            className={`flex flex-col gap-1 min-w-[120px] ${!showTasksInList ? "opacity-50 pointer-events-none" : ""}`}
-          >
-            <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wide">Sort</span>
-            <select
-              className="border border-slate-200 rounded-lg px-3 py-2 text-sm w-full"
-              value={sortBy}
-              disabled={!showTasksInList}
-              onChange={(e) => setSortBy(e.target.value as SortFilter)}
-            >
-              <option value="created">Newest first</option>
-              <option value="due_asc">Due date (soonest)</option>
-              <option value="due_desc">Due date (latest)</option>
-            </select>
-          </label>
+              <Filter size={14} /> More filters
+            </button>
+          )}
         </div>
-        {deadlineFilter === "custom" && (
+        {moreFiltersOpen && showTasksInList && (
+          <div className="flex flex-wrap items-end gap-2 pt-1 border-t border-slate-100">
+            <label className="flex flex-col gap-1 min-w-[120px]">
+              <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wide">Status</span>
+              <select
+                className="border border-slate-200 rounded-lg px-3 py-2 text-sm w-full"
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value as TaskListFilter)}
+              >
+                {STATUS_FILTERS.map((s) => (
+                  <option key={s} value={s}>
+                    {s === "all"
+                      ? "All statuses"
+                      : s === "archived"
+                        ? "Archived"
+                        : s}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="flex flex-col gap-1 min-w-[130px]">
+              <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wide">Deadline</span>
+              <select
+                className="border border-slate-200 rounded-lg px-3 py-2 text-sm w-full"
+                value={deadlineFilter}
+                onChange={(e) => setDeadlineFilter(e.target.value as DeadlineFilter)}
+              >
+                <option value="any">Any due date</option>
+                <option value="overdue">Overdue</option>
+                <option value="today">Due today</option>
+                <option value="week">Due this week</option>
+                <option value="no_due">No due date</option>
+                <option value="custom">Custom range</option>
+              </select>
+            </label>
+            {listViewFilter === "tasks" && (
+              <label className="flex flex-col gap-1 min-w-[120px]">
+                <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wide">Source</span>
+                <select
+                  className="border border-slate-200 rounded-lg px-3 py-2 text-sm w-full"
+                  value={sourceFilter}
+                  onChange={(e) => setSourceFilter(e.target.value as SourceFilter)}
+                >
+                  <option value="all">All tasks</option>
+                  <option value="manual">One-off assigned</option>
+                  <option value="recurring">From recurring</option>
+                </select>
+              </label>
+            )}
+            <label className="flex flex-col gap-1 min-w-[120px]">
+              <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wide">Sort</span>
+              <select
+                className="border border-slate-200 rounded-lg px-3 py-2 text-sm w-full"
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as SortFilter)}
+              >
+                <option value="created">Newest first</option>
+                <option value="due_asc">Due date (soonest)</option>
+                <option value="due_desc">Due date (latest)</option>
+              </select>
+            </label>
+          </div>
+        )}
+        {moreFiltersOpen && showTasksInList && deadlineFilter === "custom" && (
           <div className="flex flex-wrap gap-2 items-end">
             <label className="flex flex-col gap-1">
               <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wide">Due from</span>
@@ -814,14 +1043,11 @@ export default function MonitorAgentTasksPanel({
           <span>
             {loading && showTasksInList
               ? "Loading…"
-              : [
-                  showRecurringInList
-                    ? `${filteredRecurringSchedules.length} schedule${filteredRecurringSchedules.length === 1 ? "" : "s"}`
-                    : null,
-                  showTasksInList ? `${tasks.length} task${tasks.length === 1 ? "" : "s"}` : null,
-                ]
-                  .filter(Boolean)
-                  .join(" · ") || "0 items"}
+              : showRecurringInList
+                ? `${filteredRecurringSchedules.length} schedule${filteredRecurringSchedules.length === 1 ? "" : "s"}`
+                : showTasksInList
+                  ? `${tasks.length} task${tasks.length === 1 ? "" : "s"}`
+                  : ""}
             {deadlineFilter === "overdue" && showTasksInList ? " · overdue pending only" : ""}
           </span>
           {hasActiveFilters && (
@@ -835,9 +1061,30 @@ export default function MonitorAgentTasksPanel({
           )}
         </div>
       </div>
+      )}
 
       {showForm && !readOnly && (
-        <form onSubmit={(e) => void submitTask(e)} className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
+        <div
+          className="fixed inset-0 z-50 bg-black/40 flex items-start justify-center p-4 overflow-y-auto"
+          onClick={() => resetForm()}
+        >
+          <form
+            id="agent-task-create-form"
+            onSubmit={(e) => void submitTask(e)}
+            className="bg-white rounded-xl border border-slate-200 shadow-xl max-w-lg w-full my-8 p-5 space-y-3 text-sm"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-2 pb-1">
+              <h3 className="font-bold text-slate-900">New task</h3>
+              <button
+                type="button"
+                className="p-1 rounded-lg hover:bg-slate-100 text-slate-500"
+                aria-label="Close"
+                onClick={() => resetForm()}
+              >
+                <X size={18} />
+              </button>
+            </div>
           <div>
             <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wide">
               Monitored employees
@@ -856,7 +1103,7 @@ export default function MonitorAgentTasksPanel({
                 <ChevronDown size={16} className="text-slate-400 shrink-0" />
               </button>
               {assigneeDropdownOpen && (
-                <div className="absolute z-20 mt-1 w-full bg-white border border-slate-200 rounded-lg shadow-lg">
+                <div className="absolute z-[60] mt-1 w-full bg-white border border-slate-200 rounded-lg shadow-lg">
                   <div className="p-2 border-b border-slate-100">
                     <input
                       type="search"
@@ -1020,17 +1267,18 @@ export default function MonitorAgentTasksPanel({
               Cancel
             </button>
           </div>
-        </form>
+          </form>
+        </div>
       )}
 
-      {loading && showTasksInList ? (
+      {displayMode === "table" &&
+        (loading && showTasksInList ? (
         <p className="text-sm text-slate-400 py-8 text-center">Loading tasks…</p>
       ) : (
         <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
           <table className="w-full text-xs">
             <thead className="bg-slate-50 text-slate-500 uppercase">
               <tr>
-                <th className="text-left p-3 w-[88px]">Type</th>
                 <th className="text-left p-3">Task</th>
                 <th className="text-left p-3">Employee</th>
                 <th className="text-left p-3">Due</th>
@@ -1053,11 +1301,6 @@ export default function MonitorAgentTasksPanel({
                       void openRecurringView(t);
                     }}
                   >
-                    <td className="p-3">
-                      <span className="inline-block text-[10px] font-bold uppercase tracking-wide text-[#ff791a] bg-orange-100 px-2 py-0.5 rounded">
-                        Recurring
-                      </span>
-                    </td>
                     <td className="p-3">
                       {editingRecurringId === t.id ? (
                         <div className="space-y-2 min-w-[220px]">
@@ -1097,6 +1340,9 @@ export default function MonitorAgentTasksPanel({
                         </div>
                       ) : (
                         <>
+                          <span className="inline-block text-[10px] font-bold uppercase tracking-wide text-[#ff791a] bg-orange-100 px-2 py-0.5 rounded mb-1">
+                            Schedule
+                          </span>
                           <p className="font-semibold text-slate-800">{t.title}</p>
                           <p className="text-xs text-slate-500 mt-0.5">
                             Monthly · create day {t.issueDay} · due day {t.dueDay}
@@ -1172,11 +1418,6 @@ export default function MonitorAgentTasksPanel({
                   }}
                 >
                   <td className="p-3">
-                    <span className="inline-block text-[10px] font-bold uppercase tracking-wide text-slate-600 bg-slate-100 px-2 py-0.5 rounded">
-                      {task.recurringTemplateId ? "Instance" : "Task"}
-                    </span>
-                  </td>
-                  <td className="p-3">
                     {editingTaskId === task.id ? (
                       <div className="space-y-2 min-w-[220px]">
                         {editingTaskGroupMode ? (
@@ -1233,6 +1474,16 @@ export default function MonitorAgentTasksPanel({
                       </div>
                     ) : (
                       <>
+                        {(() => {
+                          const badge = taskTypeBadge(task);
+                          return badge ? (
+                            <span
+                              className={`inline-block text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded mb-1 ${badge.className}`}
+                            >
+                              {badge.label}
+                            </span>
+                          ) : null;
+                        })()}
                         <p className="font-semibold text-slate-800">{task.title}</p>
                         {task.description && (
                           <p className="text-slate-500 mt-0.5 line-clamp-2 whitespace-pre-wrap">{task.description}</p>
@@ -1322,15 +1573,100 @@ export default function MonitorAgentTasksPanel({
                 (showTasksInList ? tasks.length : 0) ===
                 0 && (
                 <tr>
-                  <td colSpan={8} className="p-6 text-center text-slate-400">
-                    Nothing matches this view and filters
+                  <td colSpan={7} className="p-6 text-center text-slate-400">
+                    {emptyListMessage(listViewFilter, employeeFilter, deadlineFilter)}
                   </td>
                 </tr>
               )}
             </tbody>
           </table>
         </div>
+      ))}
+
+      {viewingDay && (
+        <div
+          className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4"
+          onClick={() => setViewingDay(null)}
+        >
+          <div
+            className="bg-white rounded-xl border border-slate-200 shadow-xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-5 space-y-3 text-sm"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="font-bold text-slate-900">
+                  {viewingDay.employeeName} · {formatDayColumnLabel(viewingDay.dayIso)}
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {viewingDay.tasks.length} task{viewingDay.tasks.length === 1 ? "" : "s"} this day
+                </p>
+              </div>
+              <button
+                type="button"
+                className="p-1 rounded-lg hover:bg-slate-100 text-slate-500"
+                aria-label="Close"
+                onClick={() => setViewingDay(null)}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <ul className="divide-y divide-slate-100 border border-slate-100 rounded-lg">
+              {viewingDay.tasks.map((task) => (
+                <li key={task.id} className="p-3 hover:bg-slate-50">
+                  <button
+                    type="button"
+                    className="w-full text-left"
+                    onClick={() => {
+                      setViewingTask(task);
+                      setViewingDay(null);
+                    }}
+                  >
+                    <div className="flex items-start gap-2">
+                      {taskTypeBadge(task) && (
+                        <span
+                          className={`shrink-0 text-[10px] font-bold uppercase px-1.5 py-0.5 rounded ${taskTypeBadge(task)!.className}`}
+                        >
+                          {taskTypeBadge(task)!.label}
+                        </span>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <p className="font-semibold text-slate-800">{task.title}</p>
+                        <p className="text-xs text-slate-500 capitalize mt-0.5">
+                          {task.archived ? "archived" : task.status}
+                          {task.completionNote?.trim() ? ` · ${task.completionNote.trim()}` : ""}
+                        </p>
+                      </div>
+                    </div>
+                  </button>
+                  {!readOnly && !task.archived && task.status === "pending" && (
+                    <div className="flex flex-wrap gap-3 mt-2 text-[11px]">
+                      <ActionLink onClick={() => startEditTask(task)}>
+                        <Pencil size={12} aria-hidden /> Edit
+                      </ActionLink>
+                      <ActionLink className="text-red-600" onClick={() => void cancelTask(task)}>
+                        Cancel
+                      </ActionLink>
+                    </div>
+                  )}
+                  {!readOnly &&
+                    !task.archived &&
+                    (task.status === "done" || task.status === "cancelled") && (
+                      <div className="mt-2 text-[11px]">
+                        <ActionLink
+                          className="text-[#ff791a]"
+                          onClick={() => void reopenTask(task)}
+                        >
+                          <RotateCcw size={12} aria-hidden /> Reopen
+                        </ActionLink>
+                      </div>
+                    )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
       )}
+
       {viewingTask && (
         <div
           className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4"
@@ -1355,6 +1691,20 @@ export default function MonitorAgentTasksPanel({
             {viewingTask.description && taskBulletLines(viewingTask.description).length <= 1 && (
               <p className="text-slate-600 whitespace-pre-wrap text-xs">{viewingTask.description}</p>
             )}
+            {!readOnly &&
+              !viewingTask.archived &&
+              (viewingTask.status === "done" || viewingTask.status === "cancelled") && (
+                <button
+                  type="button"
+                  className="w-full py-2 text-xs font-bold rounded-lg border border-[#ff791a] text-[#ff791a] hover:bg-orange-50"
+                  onClick={() => {
+                    void reopenTask(viewingTask);
+                    setViewingTask(null);
+                  }}
+                >
+                  {viewingTask.status === "done" ? "Reopen for employee" : "Reopen task"}
+                </button>
+              )}
             <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-xs">
               <dt className="text-slate-400 font-semibold">Employee</dt>
               <dd className="text-slate-800">{viewingTask.employeeName || viewingTask.employeeId}</dd>
@@ -1390,39 +1740,21 @@ export default function MonitorAgentTasksPanel({
                 </>
               )}
             </dl>
-            {!readOnly &&
-              !viewingTask.archived &&
-              (viewingTask.status === "done" || viewingTask.status === "cancelled") && (
-                <button
-                  type="button"
-                  className="w-full mt-2 py-2 text-xs font-bold rounded-lg border border-[#ff791a] text-[#ff791a] hover:bg-orange-50"
-                  onClick={() => {
-                    void reopenTask(viewingTask);
-                    setViewingTask(null);
-                  }}
-                >
-                  {viewingTask.status === "done" ? "Reopen for employee" : "Reopen task"}
-                </button>
-              )}
           </div>
         </div>
       )}
+
       {viewingRecurring && (
         <div
           className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4"
           onClick={closeRecurringView}
         >
           <div
-            className="bg-white rounded-xl border border-slate-200 shadow-xl max-w-3xl w-full max-h-[90vh] overflow-y-auto p-5 space-y-4 text-sm"
+            className="bg-white rounded-xl border border-slate-200 shadow-xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-5 space-y-3 text-sm"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-2">
-              <div>
-                <h3 className="font-bold text-slate-900">{viewingRecurring.title}</h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Creates day {viewingRecurring.issueDay} · Due day {viewingRecurring.dueDay} · Monthly
-                </p>
-              </div>
+              <h3 className="font-bold text-slate-900">{viewingRecurring.title}</h3>
               <button
                 type="button"
                 className="p-1 rounded-lg hover:bg-slate-100 text-slate-500"

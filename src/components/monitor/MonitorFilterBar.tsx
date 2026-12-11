@@ -1,7 +1,16 @@
 import React from "react";
 import { Calendar, ChevronLeft, ChevronRight } from "lucide-react";
 import type { MonitorPeriod } from "../../lib/monitor-period";
-import { PERIOD_LABELS, periodRangeLabel } from "../../lib/monitor-period";
+import {
+  PERIOD_LABELS,
+  isoDateToMonthWeek,
+  isCurrentMonitorPeriod,
+  monthWeekToIsoDate,
+  periodRangeLabel,
+  shiftWeeklyDate,
+  weekOptionLabel,
+  weeksInMonth,
+} from "../../lib/monitor-period";
 import type { MonitoredEmployee } from "../../lib/monitor-api";
 import { todayKey } from "../../lib/monitor-api";
 import { formatAppDate } from "../../lib/date-helpers";
@@ -24,15 +33,18 @@ interface MonitorFilterBarProps {
 }
 
 function shiftDate(date: string, period: MonitorPeriod, direction: -1 | 1): string {
+  if (period === "weekly") return shiftWeeklyDate(date, direction);
   const d = new Date(`${date}T12:00:00`);
   if (period === "daily") d.setDate(d.getDate() + direction);
-  else if (period === "weekly") d.setDate(d.getDate() + 7 * direction);
   else d.setMonth(d.getMonth() + direction);
-  return d.toISOString().slice(0, 10);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
 }
 
 function datePickerLabel(period: MonitorPeriod): string {
-  if (period === "weekly") return "Week of";
+  if (period === "weekly") return "Week";
   if (period === "monthly") return "Month";
   return "Date";
 }
@@ -55,6 +67,8 @@ export default function MonitorFilterBar({
   const today = todayKey();
   const rangeLabel = periodRangeLabel(period, date, rangeStart, rangeEnd);
   const selectedEmployeeName = employees.find((e) => e.id === selectedEmployee)?.name;
+  const monthWeek = isoDateToMonthWeek(date);
+  const weekCount = weeksInMonth(monthWeek.month);
 
   return (
     <div className="flex flex-col gap-2 w-full">
@@ -100,12 +114,52 @@ export default function MonitorFilterBar({
             <div className="flex items-center gap-1.5 px-2 border-x border-slate-100">
               <Calendar size={14} className="text-slate-400 shrink-0" />
               <label className="sr-only">{datePickerLabel(period)}</label>
-              <input
-                type="date"
-                value={date}
-                onChange={(e) => onDateChange(e.target.value)}
-                className="text-xs py-2 bg-transparent border-0 focus:ring-0 focus:outline-none text-slate-700 font-medium w-[118px]"
-              />
+              {period === "monthly" ? (
+                <input
+                  type="month"
+                  value={date.slice(0, 7)}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    if (v) onDateChange(`${v}-01`);
+                  }}
+                  className="text-xs py-2 bg-transparent border-0 focus:ring-0 focus:outline-none text-slate-700 font-medium w-[132px]"
+                />
+              ) : period === "weekly" ? (
+                <>
+                  <input
+                    type="month"
+                    value={monthWeek.month}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      if (!v) return;
+                      const clampedWeek = Math.min(monthWeek.week, weeksInMonth(v));
+                      onDateChange(monthWeekToIsoDate(v, clampedWeek));
+                    }}
+                    className="text-xs py-2 bg-transparent border-0 focus:ring-0 focus:outline-none text-slate-700 font-medium w-[118px]"
+                  />
+                  <select
+                    value={monthWeek.week}
+                    onChange={(e) =>
+                      onDateChange(monthWeekToIsoDate(monthWeek.month, Number(e.target.value)))
+                    }
+                    className="text-xs py-2 bg-transparent border-0 focus:ring-0 focus:outline-none text-slate-700 font-medium max-w-[108px] cursor-pointer"
+                    aria-label="Week of month"
+                  >
+                    {Array.from({ length: weekCount }, (_, i) => i + 1).map((w) => (
+                      <option key={w} value={w}>
+                        {weekOptionLabel(w)}
+                      </option>
+                    ))}
+                  </select>
+                </>
+              ) : (
+                <input
+                  type="date"
+                  value={date}
+                  onChange={(e) => onDateChange(e.target.value)}
+                  className="text-xs py-2 bg-transparent border-0 focus:ring-0 focus:outline-none text-slate-700 font-medium w-[118px]"
+                />
+              )}
             </div>
             <button
               type="button"
@@ -116,7 +170,7 @@ export default function MonitorFilterBar({
             >
               <ChevronRight size={14} />
             </button>
-            {date !== today && (
+            {!isCurrentMonitorPeriod(period, date, today) && (
               <button
                 type="button"
                 data-no-busy
@@ -133,6 +187,15 @@ export default function MonitorFilterBar({
       {(showPeriod || showDate) && (
         <p className="text-[10px] text-slate-500">
           <span className="font-semibold text-slate-600">{rangeLabel}</span>
+          {period === "weekly" && (
+            <span className="text-slate-400">
+              {" "}· {weekOptionLabel(monthWeek.week)} of{" "}
+              {new Date(`${monthWeek.month}-01T12:00:00`).toLocaleString("en-IN", {
+                month: "short",
+                year: "numeric",
+              })}
+            </span>
+          )}
           {period !== "daily" && rangeStart && rangeEnd && (
             <span className="text-slate-400">
               {" "}({formatAppDate(rangeStart)} – {formatAppDate(rangeEnd)})

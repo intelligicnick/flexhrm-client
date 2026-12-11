@@ -302,7 +302,18 @@ export const monitorApi = {
         activeSeconds: number;
         idleSeconds: number;
         keyCount: number;
+        tasksDone: number;
         rank: number;
+      }>;
+      dayWise: Array<{
+        date: string;
+        employeeId: string;
+        employeeName: string;
+        employeeCode: string;
+        score: number;
+        activePercent: number;
+        tasksDone: number;
+        tasksAssigned: number;
       }>;
     }>(`/productivity?${q}`);
   },
@@ -425,6 +436,7 @@ export const monitorApi = {
     deadline?: "overdue" | "today" | "week" | "no_due";
     search?: string;
     source?: "recurring" | "manual";
+    agentSubmitted?: boolean;
     sort?: "created" | "due_asc" | "due_desc";
   }) =>
     monitorFetch<MonitorAgentTask[]>(
@@ -437,6 +449,12 @@ export const monitorApi = {
         deadline: opts?.deadline,
         search: opts?.search,
         source: opts?.source,
+        agentSubmitted:
+          opts?.agentSubmitted === true
+            ? "true"
+            : opts?.agentSubmitted === false
+              ? "false"
+              : undefined,
         sort: opts?.sort,
         archived:
           opts?.archived === "only"
