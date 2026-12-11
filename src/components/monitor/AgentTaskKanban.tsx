@@ -25,7 +25,7 @@ type AgentTaskKanbanProps = {
   readOnly?: boolean;
   onOpenDay: (employeeId: string, dayIso: string, tasks: MonitorAgentTask[]) => void;
   onRequestAddTask?: (employeeId: string, dayIso: string) => void;
-  onReopenDayTasks?: (tasks: MonitorAgentTask[]) => void;
+  onReopenTask?: (task: MonitorAgentTask) => void;
 };
 
 type BoardStatusFilter = AgentTaskStatus | "all";
@@ -80,23 +80,20 @@ function DayCard({
   isToday,
   readOnly,
   onOpen,
-  onReopenDayTasks,
+  onReopenTask,
 }: {
   bundle: DayBundle;
   dayLabel: string;
   isToday: boolean;
   readOnly?: boolean;
   onOpen: () => void;
-  onReopenDayTasks?: (tasks: MonitorAgentTask[]) => void;
+  onReopenTask?: (task: MonitorAgentTask) => void;
 }) {
   const { stats, tasks } = bundle;
-  const canReopen = tasks.some(
-    (t) => !t.archived && (t.status === "done" || t.status === "cancelled"),
-  );
 
   return (
     <div
-      className={`w-full text-left rounded-lg border bg-white p-2.5 shadow-xs flex flex-col overflow-hidden max-h-[260px] ${
+      className={`w-full text-left rounded-lg border bg-white p-2.5 shadow-xs flex flex-col ${
         isToday ? "border-[#ff791a]/50 ring-1 ring-[#ff791a]/15" : "border-slate-200"
       }`}
     >
@@ -120,46 +117,53 @@ function DayCard({
           </p>
         </div>
         {tasks.length > 0 && (
-          <div className="flex flex-col items-end gap-1 shrink-0">
-            <button
-              type="button"
-              className="text-[11px] font-semibold text-[#ff791a] hover:underline"
-              onClick={onOpen}
-            >
-              Details
-            </button>
-            {canReopen && !readOnly && onReopenDayTasks && (
-              <button
-                type="button"
-                className="text-[11px] font-semibold text-slate-600 hover:text-[#ff791a] hover:underline"
-                onClick={() => onReopenDayTasks(tasks)}
-              >
-                Reopen
-              </button>
-            )}
-          </div>
+          <button
+            type="button"
+            className="text-[11px] font-semibold text-[#ff791a] hover:underline shrink-0"
+            onClick={onOpen}
+          >
+            Details
+          </button>
         )}
       </div>
-      <ul className="mt-2 flex flex-col gap-1.5 border-t border-slate-100 pt-2 overflow-y-auto overscroll-contain min-h-0 flex-1">
-        {tasks.map((t) => (
+      <ul className="mt-2 flex flex-col gap-1.5 border-t border-slate-100 pt-2">
+        {tasks.map((t) => {
+          const showReopen =
+            !readOnly &&
+            !t.archived &&
+            (t.status === "done" || t.status === "cancelled") &&
+            onReopenTask;
+          return (
           <li key={t.id} className="flex flex-col gap-0.5 text-left">
-            <span className="flex gap-1.5 items-start text-[11px] text-slate-800">
-              <span
-                className={`mt-1.5 h-1.5 w-1.5 rounded-full shrink-0 ${
-                  t.status === "done"
-                    ? "bg-green-500"
-                    : t.status === "cancelled"
-                      ? "bg-slate-300"
-                      : "bg-amber-400"
-                }`}
-              />
-              <span>{t.title}</span>
-            </span>
+            <div className="flex items-start gap-1.5 text-[11px] text-slate-800">
+              {showReopen && (
+                <button
+                  type="button"
+                  className="shrink-0 font-semibold text-[#ff791a] hover:underline leading-snug"
+                  onClick={() => onReopenTask(t)}
+                >
+                  Reopen
+                </button>
+              )}
+              <span className="flex gap-1.5 items-start min-w-0 flex-1">
+                <span
+                  className={`mt-1.5 h-1.5 w-1.5 rounded-full shrink-0 ${
+                    t.status === "done"
+                      ? "bg-green-500"
+                      : t.status === "cancelled"
+                        ? "bg-slate-300"
+                        : "bg-amber-400"
+                  }`}
+                />
+                <span className="min-w-0">{t.title}</span>
+              </span>
+            </div>
             {t.completionNote?.trim() && (
-              <span className="text-[10px] text-slate-500 pl-3 line-clamp-2">{t.completionNote.trim()}</span>
+              <span className="text-[10px] text-slate-500 pl-3 whitespace-pre-wrap">{t.completionNote.trim()}</span>
             )}
           </li>
-        ))}
+          );
+        })}
       </ul>
     </div>
   );
@@ -172,7 +176,7 @@ function EmployeeBoard({
   readOnly,
   onOpenDay,
   onRequestAddTask,
-  onReopenDayTasks,
+  onReopenTask,
 }: {
   employee: KanbanEmployee;
   allTasks: MonitorAgentTask[];
@@ -180,7 +184,7 @@ function EmployeeBoard({
   readOnly?: boolean;
   onOpenDay: AgentTaskKanbanProps["onOpenDay"];
   onRequestAddTask?: AgentTaskKanbanProps["onRequestAddTask"];
-  onReopenDayTasks?: AgentTaskKanbanProps["onReopenDayTasks"];
+  onReopenTask?: AgentTaskKanbanProps["onReopenTask"];
 }) {
   const [datePreset, setDatePreset] = useState<DateRangePreset>("today");
   const [customFrom, setCustomFrom] = useState("");
@@ -232,7 +236,7 @@ function EmployeeBoard({
   }
 
   return (
-    <section className="flex-shrink-0 w-[280px] bg-gradient-to-b from-slate-50 to-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col max-h-[calc(100vh-12rem)]">
+    <section className="w-full min-w-0 bg-gradient-to-b from-slate-50 to-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col max-h-[calc(100vh-12rem)]">
       <header className="px-3 py-3 border-b border-slate-200 bg-white shrink-0">
         <div className="flex flex-col gap-0.5">
           <div className="flex items-start gap-2">
@@ -408,7 +412,7 @@ function EmployeeBoard({
                   isToday={isToday}
                   readOnly={readOnly}
                   onOpen={() => onOpenDay(employee.id, dayIso, dayTasks)}
-                  onReopenDayTasks={onReopenDayTasks}
+                  onReopenTask={onReopenTask}
                 />
               );
             })}
@@ -426,7 +430,7 @@ export default function AgentTaskKanban({
   readOnly,
   onOpenDay,
   onRequestAddTask,
-  onReopenDayTasks,
+  onReopenTask,
 }: AgentTaskKanbanProps) {
   const todayIso = localTodayIso();
 
@@ -443,8 +447,8 @@ export default function AgentTaskKanban({
   }
 
   return (
-    <div className="overflow-x-auto pb-2 -mx-1 px-1">
-      <div className="flex flex-row flex-nowrap gap-6 items-start w-max min-w-full">
+    <div className="pb-2">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
         {employees.map((employee) => (
           <EmployeeBoard
             key={employee.id}
@@ -454,7 +458,7 @@ export default function AgentTaskKanban({
             readOnly={readOnly}
             onOpenDay={onOpenDay}
             onRequestAddTask={onRequestAddTask}
-            onReopenDayTasks={onReopenDayTasks}
+            onReopenTask={onReopenTask}
           />
         ))}
       </div>

@@ -653,28 +653,6 @@ export default function MonitorAgentTasksPanel({
     }
   }
 
-  async function reopenDayTasks(dayTasks: MonitorAgentTask[]) {
-    const targets = dayTasks.filter(
-      (t) => !t.archived && (t.status === "done" || t.status === "cancelled"),
-    );
-    if (!targets.length) return;
-    const label =
-      targets.length === 1
-        ? targets[0].status === "done"
-          ? `Reopen "${targets[0].title}" for the employee?`
-          : `Reopen cancelled task "${targets[0].title}"?`
-        : `Reopen ${targets.length} tasks for this day?`;
-    if (!confirm(label)) return;
-    try {
-      for (const t of targets) {
-        await monitorApi.patchAgentTask(t.id, { status: "pending" });
-      }
-      await loadTasks();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to reopen tasks");
-    }
-  }
-
   async function archiveTask(task: MonitorAgentTask) {
     if (!confirm(`Archive "${task.title}"? It will be hidden from the main list.`)) return;
     try {
@@ -861,7 +839,7 @@ export default function MonitorAgentTasksPanel({
           loading={loading || employeesLoading}
           readOnly={readOnly}
           onRequestAddTask={readOnly ? undefined : openBoardTaskForm}
-          onReopenDayTasks={readOnly ? undefined : (dayTasks) => void reopenDayTasks(dayTasks)}
+          onReopenTask={readOnly ? undefined : (task) => void reopenTask(task)}
           onOpenDay={(employeeId, dayIso, dayTasks) => {
             const emp = monitoredEmployees.find((e) => e.id === employeeId);
             setViewingDay({
